@@ -16,7 +16,7 @@ function installPrism(rigModule) {
   }
 
   let config = readConfig();
-  let anchor, bounds, utilityRail, rig, parked, queued = 0;
+  let anchor, preferredAnchor, bounds, utilityRail, rig, hop, parked, queued = 0;
   let pointer, rimFrame = 0;
   const maxRimRadius = 220;
   const rimReach = 120;
@@ -57,7 +57,7 @@ function installPrism(rigModule) {
       background: linear-gradient(to bottom, light-dark(#f6f7fc99, #ffffff0a), transparent);
     }
     #local-codex-prism > .ag-cs-dual-stage {
-      position: absolute; inset-inline: 0; bottom: calc(100% - 14px); height: 84px;
+      position: absolute; right: 0; bottom: calc(100% - 14px); height: 84px;
       pointer-events: none; user-select: none; overflow: visible;
     }
     #local-codex-prism .ag-v2-mascot-actor {
@@ -105,7 +105,7 @@ function installPrism(rigModule) {
   settings.id = 'local-codex-prism-settings';
   const controls = [
     ['enabled', enabledLabel, '光带和柔光跟随输入框附近的鼠标。'],
-    ['pets', petsLabel, '显示会眨眼、走动并可点击拖拽的螃蟹和紫猫。'],
+    ['pets', petsLabel, '螃蟹和紫猫可点击、拖拽，也会跟随主聊天和侧边聊天。'],
   ].map(([id, label, description]) => {
     const row = document.createElement('div');
     const copy = document.createElement('div');
@@ -155,7 +155,13 @@ function installPrism(rigModule) {
     }
   }
 
+  function stopHop() {
+    hop?.cancel();
+    hop = null;
+  }
+
   function clearRig() {
+    stopHop();
     rig?.dispose();
     rig = null;
     parked = false;
@@ -172,13 +178,53 @@ function installPrism(rigModule) {
     utilityRail = next;
   }
 
+  function isLiveComposer(element) {
+    const editor = element?.querySelector('[contenteditable="true"][role="textbox"]');
+    return visible(element) && visible(editor) && !element.closest('[inert], [aria-hidden="true"]') &&
+      editor.getBoundingClientRect().width > 0;
+  }
+
+  function followComposer(event) {
+    if (!(event.target instanceof Element)) return;
+    let target = event.target.closest(anchorSelector);
+    if (!target && event.type === 'pointerdown') {
+      const thread = event.target.closest('[data-app-shell-focus-area="main"] [role="region"]');
+      target = thread?.querySelector(anchorSelector);
+    }
+    if (!target || target === preferredAnchor) return;
+    preferredAnchor = target;
+    schedule();
+  }
+
+  function jumpFrom(start) {
+    stopHop();
+    const end = stage.getBoundingClientRect();
+    const x = start.right - end.right;
+    const y = start.top - end.top;
+    if (Math.hypot(x, y) < 8) return;
+    const lift = Math.min(66, Math.max(29, Math.abs(x) * .15));
+    const jump = stage.animate([
+      { transform: `translate3d(${x}px, ${y}px, 0)` },
+      { transform: `translate3d(${x * .56}px, ${y * .56 - lift}px, 0)`, offset: .46 },
+      { transform: 'translate3d(0, 0, 0)' },
+    ], { duration: 340, easing: 'cubic-bezier(.3,.02,.28,1)' });
+    hop = jump;
+    jump.onfinish = () => {
+      if (hop !== jump) return;
+      hop = null;
+      rig?.notify('roof-land');
+    };
+  }
+
   function update() {
     queued = 0;
     syncSettings();
-    const next = Array.from(document.querySelectorAll(anchorSelector)).find(element => {
-      const editor = element.querySelector('[contenteditable="true"][role="textbox"]');
-      return visible(element) && visible(editor) && editor.getBoundingClientRect().width > 0;
-    });
+    const composers = Array.from(document.querySelectorAll(anchorSelector)).filter(isLiveComposer);
+    const focused = document.activeElement?.closest(anchorSelector);
+    const next = composers.includes(preferredAnchor) ? preferredAnchor : composers.includes(focused) ? focused
+      : composers.find(element => element.closest('[data-app-shell-focus-area="main"]')) || composers[0];
+    const start = next && anchor && next !== anchor && rig && !overlay.hidden &&
+      !matchMedia('(prefers-reduced-motion: reduce)').matches ? stage.getBoundingClientRect() : null;
     if (next !== anchor) {
       resize.disconnect();
       anchor = next;
@@ -192,6 +238,7 @@ function installPrism(rigModule) {
     setUtilityRail(below && below.getBoundingClientRect().bottom > bounds.bottom + 12 ? below : null);
     if (!config.enabled || !config.pets) clearRig();
     if (overlay.hidden) {
+      stopHop();
       drawRim();
       if (rig && !parked) { rig.park(); parked = true; }
       return;
@@ -201,6 +248,9 @@ function installPrism(rigModule) {
     overlay.style.top = `${bounds.top}px`;
     overlay.style.width = `${bounds.width}px`;
     overlay.style.height = `${bounds.height}px`;
+    // A shared width keeps the pets in place relative to the right edge during a pane jump.
+    stage.style.width = `${Math.min(...composers.map(element => element.getBoundingClientRect().width))}px`;
+    if (start) jumpFrom(start);
     const radius = getComputedStyle(anchor).borderRadius;
     overlay.style.borderRadius = radius === '0px' ? '18px' : radius;
     overlay.style.setProperty('--prism-radius', `${Math.min(maxRimRadius, Math.max(104, bounds.width * .36))}px`);
@@ -259,7 +309,7 @@ function installPrism(rigModule) {
   }
   mutations.observe(document.body, {
     subtree: true, childList: true, attributes: true,
-    attributeFilter: ['class', 'style', 'hidden', 'aria-modal', 'data-state'],
+    attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'inert', 'aria-modal', 'data-state'],
   });
   const handlers = new AbortController();
   const { signal } = handlers;
@@ -269,10 +319,12 @@ function installPrism(rigModule) {
   window.addEventListener('pointermove', followPointer, { signal, capture: true, passive: true });
   window.addEventListener('blur', clearPointer, { signal });
   document.documentElement.addEventListener('pointerleave', clearPointer, { signal });
+  document.addEventListener('pointerdown', followComposer, { signal, capture: true, passive: true });
+  document.addEventListener('focusin', followComposer, { signal, capture: true });
   document.addEventListener('input', noteInput, { signal, capture: true });
   document.addEventListener('submit', noteSubmit, { signal, capture: true });
   window[key] = {
-    version: 5, overlay, setConfig,
+    version: 7, overlay, setConfig,
     status() { return { ...config, visible: !overlay.hidden, settings: settings.isConnected, stage: rig?.getLayoutSnapshot() }; },
     dispose() {
       handlers.abort();

@@ -13,9 +13,9 @@ const standardProfile = path.join(process.env.HOME, 'Library/Application Support
 const bridgeFlags = ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'];
 const renderer = readFileSync(path.join(folder, 'renderer.js'), 'utf8');
 const rig = readFileSync(path.join(folder, 'dual-mascot-rig.js'), 'utf8');
-const checkDocument = 'document.readyState === "loading" || !document.body ? 0 : (window.__localCodexPrism?.version === 5 ? 2 : 1)';
+const checkDocument = 'document.readyState === "loading" || !document.body ? 0 : (window.__localCodexPrism?.version === 7 ? 2 : 1)';
 const install = `(() => {
-  if (window.__localCodexPrism?.version === 5) return true;
+  if (window.__localCodexPrism?.version === 7) return true;
   ${rig}
   (${renderer})(globalThis.__agDualMascotRig);
   return true;
